@@ -2,6 +2,12 @@
 
 All notable changes to MOKEapp. Dates are when the version was handed to the lab.
 
+## 0.2.12 — 2026-11-26
+- **Faster recovery when the multimeter stops answering:** on GPIB the app now resets the bus with an
+  interface clear (~0.1 s) instead of a device clear, which took 16 s with the Keithley 2000 whatever the
+  timeout. A meter that has stopped answering is now reported ~7 s after the failed read instead of ~21 s,
+  so Continuous no longer looks frozen for that long.
+
 ## 0.2.11 — 2026-11-26
 - **A multimeter that stops answering no longer hangs the app.** On 2026-11-26 the Keithley 2000 stopped
   answering on GPIB during a Continuous run: the read timed out, the device clear took 16 s and failed, and

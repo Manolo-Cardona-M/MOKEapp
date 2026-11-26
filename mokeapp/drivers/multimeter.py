@@ -5,6 +5,7 @@ hand. The Keithley 2000-family profile is the code tested on MOKE Lab 1; the oth
 manufacturers' SCPI manuals and are checked on site (Run diagnostics shows any command error).
 """
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -183,7 +184,7 @@ class ScpiMultimeter:
                 timeout = self._inst.timeout
                 try:
                     self._inst.timeout = RECOVER_TIMEOUT_MS
-                    self._inst.clear()
+                    self._reset_bus()
                     self._arm()
                     self._inst.timeout = timeout
                 except Exception:
@@ -193,6 +194,23 @@ class ScpiMultimeter:
                     self.hung = True
                     raise MultimeterHung(HUNG_MESSAGE) from e
                 raise
+
+    def _reset_bus(self) -> None:
+        """Bring the bus back to idle after a failed transfer.
+
+        On GPIB a device clear to a meter that stopped answering takes ~16 s whatever the VISA timeout
+        (seen with the Keithley 2000); an interface clear (IFC) on the board takes ~0.1 s and also frees the
+        bus. Other buses (USB, LAN) use the device clear.
+        """
+        board = re.match(r"GPIB(\d*)::", self.cfg.address.upper())
+        if board is None:
+            self._inst.clear()
+            return
+        intfc = self._rm.open_resource(f"GPIB{board.group(1) or 0}::INTFC")
+        try:
+            intfc.send_ifc()
+        finally:
+            intfc.close()
 
     def input_terminal(self) -> str | None:
         """'FRONT' or 'REAR', or None when this model cannot report it."""

@@ -191,12 +191,22 @@ class _FakeInst:
         pass
 
 
+class _FakeIntfc:
+    ifc_sent = 0
+
+    def send_ifc(self):
+        _FakeIntfc.ifc_sent += 1
+
+    def close(self):
+        pass
+
+
 class _FakeRM:
     def __init__(self, inst):
         self.inst = inst
 
-    def open_resource(self, _):
-        return self.inst
+    def open_resource(self, name):
+        return _FakeIntfc() if name.endswith("INTFC") else self.inst
 
     def close(self):
         pass
@@ -735,30 +745,32 @@ def test_multimeter_that_stops_answering_is_marked_hung(cfg):
 
     class DeadInst(_FakeInst):
         dead = False
+        hung_known = False
 
         def query(self, cmd):
             if self.dead:
                 raise pyvisa.errors.VisaIOError(-1073807339)     # VI_ERROR_TMO
             return super().query(cmd)
 
-        def clear(self):
-            raise pyvisa.errors.VisaIOError(-1073807339)
-
         def write(self, cmd):
             if self.dead:
-                raise AssertionError(f"wrote {cmd!r} to a meter known to be dead")
+                if self.hung_known:
+                    raise AssertionError(f"wrote {cmd!r} to a meter known to be dead")
+                raise pyvisa.errors.VisaIOError(-1073807339)     # the re-arm after IFC fails too
             super().write(cmd)
 
     inst = DeadInst("KEITHLEY INSTRUMENTS INC.,MODEL 2000,0,A")
     m = ScpiMultimeter(cfg.keithley, lambda: _FakeRM(inst))
     m.connect()
     inst.dead = True
+    ifc_before = _FakeIntfc.ifc_sent
     with pytest.raises(MultimeterHung, match="off and on"):
         m.read()
-    assert m.hung
+    assert m.hung and _FakeIntfc.ifc_sent == ifc_before + 1     # fast interface clear, not a 16 s device clear
+    inst.hung_known = True
     with pytest.raises(MultimeterHung):
         m.read()                # fails at once, no further I/O
     m.close()                   # no goodbye commands (DeadInst.write would raise)
-    inst.dead = False
+    inst.dead = inst.hung_known = False
     m.connect()                 # after the power cycle, Connect starts afresh
     assert not m.hung and m.read() == pytest.approx(0.1234)
