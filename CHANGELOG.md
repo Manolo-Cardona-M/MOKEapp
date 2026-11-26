@@ -2,6 +2,12 @@
 
 All notable changes to MOKEapp. Dates are when the version was handed to the lab.
 
+## 0.2.13 — 2026-11-26
+- A failed run now logs where it failed (cycle, point, magnet voltage, seconds into the run, Keithley range,
+  NPLC, filter), to find what the intermittent Keithley 2000 GPIB hangs have in common. On 2026-11-26 the
+  meter alone (10 min, 6209 reads, magnet at 0 V) and the same Continuous sweep at ±3 V run outside the
+  window (30 cycles, 6000 reads) both ran without a hang.
+
 ## 0.2.12 — 2026-11-26
 - **Faster recovery when the multimeter stops answering:** on GPIB the app now resets the bus with an
   interface clear (~0.1 s) instead of a device clear, which took 16 s with the Keithley 2000 whatever the

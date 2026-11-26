@@ -280,6 +280,7 @@ class SweepRunner:
         capture = self.monitors or self.hall    # anything to read on the DAQ's analog inputs
         complete: list[CycleData] = []
         all_rows: list[list] = []
+        where = None
         try:
             if s.folder is not None:
                 kind = "raw" if s.cycles else "continuous"
@@ -302,6 +303,7 @@ class SweepRunner:
                         time.sleep(settles[k])
                     if capture:
                         daq.start_capture()
+                    where = (cycle, k, v_set, time.monotonic() - t0)    # logged if the run fails here
                     signal = keithley.read()
                     v_meas, i_meas = kepco.to_physical(*daq.finish_capture()) if capture else (NAN, NAN)
                     if self.monitors:
@@ -342,6 +344,10 @@ class SweepRunner:
         except Exception as e:
             self.result.error = f"{type(e).__name__}: {e}"
             log.exception("Sweep failed")
+            if where is not None:   # to find what the intermittent meter hangs have in common
+                log.error("Failed at cycle %d, point %d, magnet %+.3f V, %.1f s into the run, Keithley "
+                          "range %s, NPLC %s, filter %s", *where, self.inst.keithley.cfg.range_V,
+                          self.inst.keithley.cfg.nplc, self.inst.keithley.cfg.filter)
         finally:
             self.inst.safe_zero()
             if raw_writer:

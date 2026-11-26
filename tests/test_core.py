@@ -774,3 +774,21 @@ def test_multimeter_that_stops_answering_is_marked_hung(cfg):
     inst.dead = inst.hung_known = False
     m.connect()                 # after the power cycle, Connect starts afresh
     assert not m.hung and m.read() == pytest.approx(0.1234)
+
+
+def test_failed_run_logs_where_it_failed(sim, caplog, monkeypatch):
+    """The intermittent Keithley hangs: the log must say at which point of the sweep the run failed."""
+    from mokeapp.core.acquisition import SweepRunner, SweepSettings
+    from mokeapp.drivers.multimeter import HUNG_MESSAGE, MultimeterHung
+    calls = {"n": 0}
+    real = sim.keithley.read
+
+    def read():
+        calls["n"] += 1
+        if calls["n"] == 7:
+            raise MultimeterHung(HUNG_MESSAGE)
+        return real()
+    monkeypatch.setattr(sim.keithley, "read", read)
+    res = SweepRunner(sim, SweepSettings("triangle", 2.0, 10, 0, cycles=1)).run()
+    assert "MultimeterHung" in res.error and sim.kepco.output_V == 0.0
+    assert any("Failed at cycle 0, point 6" in r.getMessage() for r in caplog.records)
