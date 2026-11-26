@@ -725,3 +725,40 @@ def test_only_one_app_on_the_instruments(tmp_path):
     assert main.instance_lock(path, 100) is None
     first.unlock()
     assert main.instance_lock(path, 0) is not None
+
+
+def test_multimeter_that_stops_answering_is_marked_hung(cfg):
+    """Keithley 2000 on 2026-11-26: a read timed out and the device clear timed out too. The driver must then
+    stop talking to it (each command would hang for the full timeout) and say to power-cycle it."""
+    import pyvisa
+    from mokeapp.drivers.multimeter import MultimeterHung, ScpiMultimeter
+
+    class DeadInst(_FakeInst):
+        dead = False
+
+        def query(self, cmd):
+            if self.dead:
+                raise pyvisa.errors.VisaIOError(-1073807339)     # VI_ERROR_TMO
+            return super().query(cmd)
+
+        def clear(self):
+            raise pyvisa.errors.VisaIOError(-1073807339)
+
+        def write(self, cmd):
+            if self.dead:
+                raise AssertionError(f"wrote {cmd!r} to a meter known to be dead")
+            super().write(cmd)
+
+    inst = DeadInst("KEITHLEY INSTRUMENTS INC.,MODEL 2000,0,A")
+    m = ScpiMultimeter(cfg.keithley, lambda: _FakeRM(inst))
+    m.connect()
+    inst.dead = True
+    with pytest.raises(MultimeterHung, match="off and on"):
+        m.read()
+    assert m.hung
+    with pytest.raises(MultimeterHung):
+        m.read()                # fails at once, no further I/O
+    m.close()                   # no goodbye commands (DeadInst.write would raise)
+    inst.dead = False
+    m.connect()                 # after the power cycle, Connect starts afresh
+    assert not m.hung and m.read() == pytest.approx(0.1234)

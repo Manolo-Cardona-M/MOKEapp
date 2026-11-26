@@ -2,6 +2,14 @@
 
 All notable changes to MOKEapp. Dates are when the version was handed to the lab.
 
+## 0.2.11 — 2026-11-26
+- **A multimeter that stops answering no longer hangs the app.** On 2026-11-26 the Keithley 2000 stopped
+  answering on GPIB during a Continuous run: the read timed out, the device clear took 16 s and failed, and
+  closing then sent it goodbye commands that each waited the full timeout on the GUI thread (window "not
+  responding" for ~30 s). Now the clear and the goodbye commands use a 2 s timeout; when the clear fails the
+  meter is marked as not responding, no more commands are sent to it, and the run stops with: switch the
+  multimeter off and on, then Connect. Only a power cycle brought that Keithley back.
+
 ## 0.2.10 — 2026-11-18
 - **Only one MOKEapp at a time on the real instruments.** Two copies opened a minute apart fought over the
   GPIB bus (Connect took ~20 s per attempt and failed with VI_ERROR_ABORT) and could both drive the magnet.

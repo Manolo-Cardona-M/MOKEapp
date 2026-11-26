@@ -16,6 +16,9 @@ from mokeapp.config import KeithleyConfig
 log = logging.getLogger(__name__)
 
 LINE_FREQ_HZ = 50       # Chile; 1 PLC = 20 ms
+RECOVER_TIMEOUT_MS = 2000   # device clear / goodbye commands to a meter that just failed: don't wait 16 s
+HUNG_MESSAGE = ("The multimeter stopped answering on GPIB and did not recover. Switch the multimeter off "
+                "and on (if it still fails, unplug and replug the GPIB-USB adapter), then press Connect.")
 CLOSE_LOCK_S = 2.0      # at close, give up on a meter that another thread is still waiting for
 CONNECT_ATTEMPTS = 3    # the first GPIB open after a previous session sometimes fails with VI_ERROR_BERR
 
@@ -94,6 +97,10 @@ def estimate_read_time(nplc: float, filter: str, filter_count: int) -> float:
     return plc * (1 + 0.22 * nplc) + 0.02
 
 
+class MultimeterHung(RuntimeError):
+    """The meter stopped answering and a device clear did not bring it back: it needs a power cycle."""
+
+
 class ScpiMultimeter:
     def __init__(self, cfg: KeithleyConfig, resource_manager=pyvisa.ResourceManager):
         self.cfg = cfg
@@ -103,6 +110,7 @@ class ScpiMultimeter:
         self._rm = None
         self._inst = None
         self._lock = threading.Lock()
+        self.hung = False       # a read failed and the clear failed too: no more I/O until Connect
 
     @property
     def connected(self) -> bool:
@@ -125,6 +133,7 @@ class ScpiMultimeter:
                 time.sleep(0.5)
 
     def _connect_once(self) -> None:
+        self.hung = False
         self._rm = self._rm_factory()
         self._inst = self._rm.open_resource(self.cfg.address)
         self._inst.timeout = self.cfg.timeout_ms
@@ -164,16 +173,25 @@ class ScpiMultimeter:
 
     def read(self) -> float:
         with self._lock:
+            if self.hung:
+                raise MultimeterHung(HUNG_MESSAGE)
             try:
                 return float(self._inst.query(self.profile.read).split(",")[0])
-            except pyvisa.errors.VisaIOError:
+            except pyvisa.errors.VisaIOError as e:
                 # a timed-out/aborted transfer leaves the bus mid-message; clear it so the next read works
                 log.warning("Multimeter read failed, clearing the instrument", exc_info=True)
+                timeout = self._inst.timeout
                 try:
+                    self._inst.timeout = RECOVER_TIMEOUT_MS
                     self._inst.clear()
                     self._arm()
+                    self._inst.timeout = timeout
                 except Exception:
-                    log.exception("Multimeter clear failed")
+                    # the meter does not answer at all (seen on the Keithley 2000 after a GPIB timeout): every
+                    # further command would hang for the full timeout, so stop talking to it
+                    log.exception("Multimeter clear failed: marking it as not responding")
+                    self.hung = True
+                    raise MultimeterHung(HUNG_MESSAGE) from e
                 raise
 
     def input_terminal(self) -> str | None:
@@ -202,6 +220,9 @@ class ScpiMultimeter:
                 log.warning("Multimeter busy at close: left to the operating system")
                 return
             try:
+                if self.hung:
+                    raise MultimeterHung(HUNG_MESSAGE)     # no goodbye commands: each would time out
+                self._inst.timeout = RECOVER_TIMEOUT_MS     # close runs on the GUI thread
                 for cmd in self.profile.release:     # 2000: front panel measures continuously again
                     self._inst.write(cmd)
                 # Go To Local (over GPIB; :SYST:LOC is RS-232 only and raises -221 on a 2000)
