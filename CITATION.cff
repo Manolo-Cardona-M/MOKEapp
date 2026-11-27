@@ -27,8 +27,8 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.23890038
     description: "Version 0.2.3"
-version: 0.2.13
-date-released: 2026-11-26
+version: 0.2.14
+date-released: 2026-11-27
 license: MIT
 keywords:
   - MOKE

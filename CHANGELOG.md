@@ -2,6 +2,13 @@
 
 All notable changes to MOKEapp. Dates are when the version was handed to the lab.
 
+## 0.2.14 — 2026-11-27
+- **Closing is instant, whatever state the instruments are in.** The window now disappears as soon as you
+  close it (X, Alt+F4 or a restart after Setup) and the clean-up runs in the background: stop the run, magnet
+  ramped to 0 V, multimeter released. Before, that clean-up ran in the window itself, so instruments switched
+  off overnight (seconds per GPIB command) made Windows show "not responding". If releasing an instrument is
+  still blocked after 60 s, the app quits anyway (the magnet ramp comes first).
+
 ## 0.2.13 — 2026-11-26
 - A failed run now logs where it failed (cycle, point, magnet voltage, seconds into the run, Keithley range,
   NPLC, filter), to find what the intermittent Keithley 2000 GPIB hangs have in common. On 2026-11-26 the

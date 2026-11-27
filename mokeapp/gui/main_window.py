@@ -1,6 +1,7 @@
 """Main window: header with status, tabs; restarts itself when a new instrument setup is saved."""
 import logging
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QProcess, QTimer
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMainW
 
 import mokeapp
 from mokeapp.gui import theme
-from mokeapp.gui.state import AppState, wait_threads
+from mokeapp.gui.state import AppState, FuncThread
 from mokeapp.gui.tab_analysis import AnalysisTab
 from mokeapp.gui.tab_calibration import CalibrationTab
 from mokeapp.gui.tab_instruments import InstrumentsTab
@@ -20,6 +21,7 @@ from mokeapp.gui.widgets import WheelGuard
 log = logging.getLogger(__name__)
 
 CLOSE_WAIT_S = 35.0     # a sweep needs a moment to ramp the magnet down; a hung VISA call ~20 s
+CLOSE_TIMEOUT_S = 60.0  # the hidden window gives up on a clean-up blocked in VISA and quits
 
 
 class MainWindow(QMainWindow):
@@ -36,6 +38,9 @@ class MainWindow(QMainWindow):
         self.prefs = prefs
         self.state = AppState(cfg, simulate, prefs)
         self._wheel_guard = WheelGuard(self)
+        self._closing = False   # closeEvent hid the window and started the clean-up
+        self.closed = False     # clean-up done: the window may close
+        self.force_exit = False
         QApplication.instance().installEventFilter(self._wheel_guard)
         self.setWindowTitle(f"MOKEapp v{mokeapp.__version__} — {cfg.name}"
                             + ("  [SIMULATION]" if simulate else ""))
@@ -150,25 +155,61 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.analysis)
 
     def closeEvent(self, event):
+        if self.closed:         # second pass, from _finish_close: let Qt close the window
+            event.accept()
+            return
+        event.ignore()
+        if self._closing:       # clean-up already running
+            return
         if self.state.busy:
             ans = QMessageBox.question(self, "Quit", "A measurement is running. Stop it, ramp the magnet "
                                        "to 0 and quit?")
             if ans != QMessageBox.Yes:
-                event.ignore()
                 return
-        # Stop the background tasks and wait for them while the window keeps repainting: a multimeter read
-        # that hangs (GPIB timeout + clear can take ~20 s) must not freeze the window ("not responding").
-        self.banner.setText("Closing: stopping measurements, magnet to 0 V ...")
+        # The window disappears at once and the clean-up (stop the run, magnet to 0 V, release the
+        # instruments) runs in a background thread: instruments that are off or stuck (a GPIB timeout costs
+        # seconds per command) can no longer leave a frozen "not responding" window.
+        self._closing = True
+        self.hide()
+        log.info("Closing: stopping measurements, magnet to 0 V, releasing the instruments")
         threads = [t for tab in (self.continuous, self.hysteresis, self.instruments, self.calibration)
                    for t in tab.stop_tasks()]
-        stuck = wait_threads(threads, CLOSE_WAIT_S)
-        # the wheel guard filters every event of the whole application: don't leave it behind
-        QApplication.instance().removeEventFilter(self._wheel_guard)
-        self.state.inst.close()
+        inst = self.state.inst
+
+        def clean_up():
+            deadline = time.monotonic() + CLOSE_WAIT_S
+            for t in threads:
+                t.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+            stuck = sum(t.isRunning() for t in threads)
+            inst.close()        # ramps the magnet to 0 V first (DAQ), then lets go of the meter
+            return stuck
+
+        self._cleanup = FuncThread(clean_up, self)
+        self._cleanup.done.connect(lambda stuck, err: self._finish_close(stuck or 0, err))
+        self._cleanup.start()
+        QTimer.singleShot(int(CLOSE_TIMEOUT_S * 1000), self._close_timed_out)
+
+    def _close_timed_out(self):
+        if not self.closed:
+            # releasing an instrument is still blocked inside VISA; the magnet ramp comes first in
+            # Instruments.close, and atexit's safe_zero is the last resort
+            log.warning("Clean-up still blocked on an instrument after %.0f s: quitting anyway", CLOSE_TIMEOUT_S)
+            self._finish_close(1, None)
+
+    def _finish_close(self, stuck: int, err):
+        if self.closed:
+            return
+        if err is not None:
+            log.error("Clean-up at close failed: %s", err)
         if stuck:
-            # an instrument call is still blocked inside VISA: the magnet is already at 0 V (DAQ), so end
-            # the process instead of waiting for it (main.py checks this after the event loop)
+            # an instrument call is still blocked inside VISA: end the process instead of waiting for it
+            # (main.py checks this after the event loop)
             log.warning("%d background task(s) still blocked on an instrument at exit", stuck)
             self.force_exit = True
+        # the wheel guard filters every event of the whole application: don't leave it behind
+        QApplication.instance().removeEventFilter(self._wheel_guard)
+        self.closed = True
         log.info("Application closed, magnet at 0 V")
-        event.accept()
+        self.close()
+        # the window was already hidden, so closing it is not "the last window closed": quit explicitly
+        QApplication.instance().quit()

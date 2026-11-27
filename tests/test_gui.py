@@ -23,6 +23,12 @@ def wait_until(app, cond, timeout=30.0):
         time.sleep(0.01)
 
 
+def close_window(app, win):
+    """Close as the user does: the window hides at once and the clean-up finishes in the background."""
+    win.close()
+    wait_until(app, lambda: win.closed, timeout=70)
+
+
 @pytest.fixture
 def window(cfg, tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
@@ -34,7 +40,7 @@ def window(cfg, tmp_path, monkeypatch):
     win = MainWindow(cfg, simulate=True, data_folder=tmp_path, config_dir=tmp_path)
     win.state.inst.sim_lab.read_delay_s = 0
     yield app, win
-    win.close()
+    close_window(app, win)
     assert dialogs == []
 
 
@@ -76,7 +82,7 @@ def test_without_monitors_the_x_axis_is_the_programmed_current(cfg, tmp_path, mo
         win.instruments._show_poll((None, 0.2, None, None))     # live readout without monitors
         assert "(set)" in win.instruments.live_v.text() and "(nominal)" in win.instruments.live_r.text()
     finally:
-        win.close()
+        close_window(app, win)
 
 
 def test_x_switch_programmed_current_with_monitors(window):
@@ -178,7 +184,7 @@ def test_new_pc_opens_the_setup_dialog(cfg, tmp_path, monkeypatch):
     try:
         wait_until(app, lambda: opened, timeout=5)
     finally:
-        win.close()
+        close_window(app, win)
 
 
 def test_full_flow(window, tmp_path):
@@ -539,8 +545,9 @@ def test_variable_intervals_panel(window, tmp_path):
 
 
 def test_close_with_a_hung_instrument_call_does_not_freeze(window, monkeypatch):
-    """Closing while the live readout is stuck in a multimeter read: the window keeps processing events,
-    the magnet goes to 0 V and the app is marked to end the process instead of waiting for the thread."""
+    """Closing while the live readout is stuck in a multimeter read: the window disappears at once, the
+    clean-up runs in the background, the magnet goes to 0 V and the process is marked to end without
+    waiting for the stuck thread."""
     import threading
     from mokeapp.gui import main_window
     from mokeapp.gui.state import FuncThread
@@ -550,15 +557,24 @@ def test_close_with_a_hung_instrument_call_does_not_freeze(window, monkeypatch):
     stuck = FuncThread(lambda: release.wait(10), win.instruments)
     win.instruments._poller = stuck
     stuck.start()
-    ticks = []
-    from PySide6.QtCore import QTimer
-    timer = QTimer()
-    timer.timeout.connect(lambda: ticks.append(1))
-    timer.start(10)
     t0 = time.monotonic()
     win.close()
-    assert time.monotonic() - t0 < 5 and ticks           # the event loop ran while waiting
+    assert time.monotonic() - t0 < 1 and win._closing and not win.isVisible()   # gone at once
+    wait_until(app, lambda: win.closed, timeout=10)
     assert win.force_exit and win.state.inst.kepco.output_V == 0.0
-    timer.stop()
     release.set()
     stuck.wait(5000)
+
+
+def test_close_with_instruments_off_hides_at_once(window, monkeypatch):
+    """Instruments switched off overnight: releasing the multimeter takes seconds per GPIB command. The
+    window must disappear at once and the app finish closing in the background."""
+    app, win = window
+    connect_and_diagnose(app, win)
+    real_close = win.state.inst.keithley.close
+    monkeypatch.setattr(win.state.inst.keithley, "close", lambda: (time.sleep(2), real_close()))
+    t0 = time.monotonic()
+    win.close()
+    assert time.monotonic() - t0 < 0.5 and not win.isVisible()
+    wait_until(app, lambda: win.closed, timeout=10)
+    assert not win.force_exit and win.state.inst.kepco.output_V == 0.0
