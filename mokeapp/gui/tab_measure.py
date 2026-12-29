@@ -13,8 +13,8 @@ from mokeapp.core.processing import stability_report
 from mokeapp.gui import theme
 from mokeapp.gui.intervals import IntervalPanel
 from mokeapp.gui.state import SweepThread
-from mokeapp.gui.widgets import (AutoScale, DriftCombo, MagnetHeatPill, SweepParams, XAxisToggle, make_plot, to_x,
-                                 x_label)
+from mokeapp.gui.widgets import (AutoScale, DriftCombo, LiveSignal, MagnetHeatPill, SweepParams, XAxisToggle,
+                                 make_plot, to_x, x_label)
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ class MeasureTab(QWidget):
         self.warnings.setMaximumHeight(60)
         self.heat = MagnetHeatPill()
         self.heat.reset(state.inst.monitors)
+        self.live_signal: LiveSignal | None = None     # set by tabs that show the photodetector live
         # only shown when there is something to show, so the panel fits a 768-px-high screen
         for w in (self.warnings, self.saved, self.open_btn):
             w.setVisible(False)
@@ -132,6 +133,8 @@ class MeasureTab(QWidget):
         self._last_point = p
         self._dirty = True
         self.heat.update_heat(p.heat)
+        if self.live_signal is not None:
+            self.live_signal.show_point(p.signal)
         self.on_point(p)
 
     def controls_box(self, *extra: QWidget) -> QWidget:
@@ -161,6 +164,8 @@ class MeasureTab(QWidget):
         pv = QVBoxLayout(panel)
         pv.setContentsMargins(0, 0, 0, 0)
         pv.addWidget(scroll, 1)
+        if self.live_signal is not None:
+            pv.addWidget(self.live_signal)
         pv.addWidget(self.heat)     # pinned with Start/Stop: always visible while measuring
         h = QHBoxLayout()
         h.setContentsMargins(0, 0, 6, 0)
@@ -274,11 +279,13 @@ class MeasureTab(QWidget):
     def on_finished(self, result): ...
 
     def stop_tasks(self) -> list:
-        """Ask a running sweep to stop (it ramps the magnet to 0); return its thread (the caller waits)."""
+        """Ask a running sweep to stop (it ramps the magnet to 0) and stop the live readout; return the
+        threads still running (the caller waits)."""
+        threads = self.live_signal.stop_tasks() if self.live_signal is not None else []
         if self.thread is None or not self.thread.isRunning():
-            return []
+            return threads
         self.thread.runner.stop()
-        return [self.thread]
+        return threads + [self.thread]
 
 
 class ContinuousTab(MeasureTab):
@@ -455,6 +462,7 @@ class HysteresisTab(MeasureTab):
         self.intervals.params = self.params
         self.params.cycle_override = self.intervals.cycle
         self.intervals.changed.connect(self._intervals_changed)
+        self.live_signal = LiveSignal(state)     # reads as soon as the tab is on screen
 
         root = QHBoxLayout(self)
         root.addWidget(self.controls_box(self.intervals, box))

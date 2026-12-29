@@ -578,3 +578,41 @@ def test_close_with_instruments_off_hides_at_once(window, monkeypatch):
     assert time.monotonic() - t0 < 0.5 and not win.isVisible()
     wait_until(app, lambda: win.closed, timeout=10)
     assert not win.force_exit and win.state.inst.kepco.output_V == 0.0
+
+
+def test_hysteresis_shows_the_photodetector_live(window):
+    app, win = window
+    live = win.hysteresis.live_signal
+    win.show()
+    ins = win.instruments
+    ins.do_connect()
+    wait_until(app, lambda: not win.state.busy)
+    ins.do_diagnostics()
+    wait_until(app, lambda: win.state.diagnostics is not None and not win.state.busy)
+
+    win.tabs.setCurrentWidget(win.hysteresis)              # entering the tab starts the readout at once
+    assert live.isVisible() and live.timer.isActive()
+    wait_until(app, lambda: live.text().endswith(" V"))
+    float(live.text().split()[1])                           # a number in volts
+
+    win.state.io_lock.acquire()                             # someone else owns the instruments: no read
+    try:
+        live._poller.wait()
+        live.setText("Photodetector   -")
+        live.poll()
+        live._poller.wait()
+        app.processEvents()
+        assert live.text() == "Photodetector   -"
+    finally:
+        win.state.io_lock.release()
+
+    hyst = win.hysteresis
+    hyst.params.amplitude.setValue(0.5)
+    hyst.params.points.setValue(10)
+    hyst.cycles.setValue(1)
+    hyst.start()                                            # while measuring: each point's own reading
+    wait_until(app, lambda: hyst.thread is None)
+    assert live.text() == f"Photodetector   {hyst.live['y'][-1]:+9.5f} V"
+
+    win.tabs.setCurrentWidget(win.instruments)              # leaving the tab stops it
+    assert not live.timer.isActive()

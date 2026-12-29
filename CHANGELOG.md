@@ -2,6 +2,13 @@
 
 All notable changes to MOKEapp. Dates are when the version was handed to the lab.
 
+## 0.2.15 — 2026-12-29
+- **Live photodetector reading in Hysteresis:** the multimeter's value is shown above Start/Stop as soon as
+  the tab is opened, so the signal's stability can be watched before measuring. Idle, it reads the Keithley
+  in the background (once a second, or as fast as a slow NPLC/filter setting allows) and never blocks the
+  window; it stops when you leave the tab. While a loop is measured it shows each point's own reading and
+  reads nothing extra.
+
 ## 0.2.14 — 2026-11-27
 - **Closing is instant, whatever state the instruments are in.** The window now disappears as soon as you
   close it (X, Alt+F4 or a restart after Setup) and the clean-up runs in the background: stop the run, magnet

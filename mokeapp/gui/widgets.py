@@ -1,6 +1,8 @@
 """Reusable widgets: status light, sweep parameter form, plot factory, auto-scale, wheel guard."""
+import logging
+
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QPushButton, QSpinBox, QTabBar, QWidget)
 
@@ -11,6 +13,8 @@ from mokeapp.gui import theme
 
 READ_OVERHEAD_S = 0.055  # Keithley read + DAQ capture per point at NPLC 1, no filter (measured ~50 ms)
 FAST_READ_S = 0.045      # the Keithley estimate at NPLC 1, no filter, which READ_OVERHEAD_S already covers
+
+log = logging.getLogger(__name__)
 
 COLORS = {"ok": "#2e9d4a", "pass": "#2e9d4a", "warn": "#d99a1e", "fail": "#d33f3f", "off": "#9a9a9a"}
 
@@ -69,6 +73,90 @@ class MagnetHeatPill(QLabel):
         if not theme.current.get("styled"):
             color = {"ok": "#2e9d4a", "warn": "#d99a1e", "hot": "#d33f3f", "off": "#9a9a9a"}[state]
             self.setStyleSheet(f"color:{color}; font-weight:bold;")
+
+
+class LiveSignal(QLabel):
+    """Live photodetector reading (the Keithley), shown in a measurement tab.
+
+    While the tab is on screen and nothing else uses the instruments it reads the Keithley in a background
+    thread, one reading after another (at most once a second): a slow setting (NPLC 10 + filter ≈ 8 s per
+    reading) never blocks the window. While a sweep runs it shows the sweep's own readings (`show_point`)
+    and reads nothing itself."""
+
+    INTERVAL_MS = 1000
+
+    def __init__(self, state):
+        super().__init__()
+        self.state = state
+        self.setObjectName("liveSignal")
+        self.setStyleSheet("font-size:15px; font-weight:bold;")
+        self.setToolTip("Photodetector voltage read by the multimeter: live while idle, "
+                        "each point's reading while measuring.")
+        self._poller = None
+        self._failing = False
+        self.timer = QTimer(self)
+        self.timer.setInterval(self.INTERVAL_MS)
+        self.timer.timeout.connect(self.poll)
+        self._set("-")
+
+    def _set(self, text: str) -> None:
+        self.setText(f"Photodetector   {text}")
+
+    def showEvent(self, e):      # the tab came on screen: read at once, then every second
+        super().showEvent(e)
+        self.timer.start()
+        self.poll()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.timer.stop()
+
+    def show_point(self, signal: float) -> None:
+        self._set(f"{signal:+9.5f} V")
+
+    def poll(self) -> None:
+        from mokeapp.gui.state import FuncThread
+        s = self.state
+        if s.busy or not self.isVisible() or (self._poller is not None and self._poller.isRunning()):
+            return
+        k = s.inst.keithley
+        if not k.connected:
+            self._set("- (multimeter not connected)")
+            return
+
+        def read():
+            if not s.io_lock.acquire(blocking=False):
+                return None     # a sweep or diagnostics owns the instruments
+            try:
+                return k.read(), None
+            except Exception as e:      # returned, not raised: no traceback in the log every second
+                return None, e
+            finally:
+                s.io_lock.release()
+
+        self._poller = FuncThread(read, self)
+        self._poller.done.connect(lambda result, _: self._show_poll(result))
+        self._poller.start()
+
+    def _show_poll(self, result) -> None:
+        if result is None or self.state.busy:
+            return
+        value, err = result
+        if err is not None:
+            # keep polling: the Keithley driver clears itself after a timeout, so the next read usually works.
+            # Log only the first failure of a series.
+            if not self._failing:
+                log.error("Live photodetector readout failed: %s: %s", type(err).__name__, err)
+            self._failing = True
+            self._set(f"readout error: {type(err).__name__}")
+            return
+        self._failing = False
+        self.show_point(value)
+
+    def stop_tasks(self) -> list:
+        """Stop reading; return the read still running, if any (the caller waits, off the GUI thread)."""
+        self.timer.stop()
+        return [self._poller] if self._poller is not None and self._poller.isRunning() else []
 
 
 def make_plot(title: str, xlabel: str, ylabel: str) -> pg.PlotWidget:
